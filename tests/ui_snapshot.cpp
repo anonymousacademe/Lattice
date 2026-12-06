@@ -92,12 +92,12 @@ int main (int argc, char** argv)
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc->createEditor());
     ed->setSize (1200, 800);
 
-    struct Shot { int preset, tab; };
-    const Shot shots[] = { { 1, 1 }, { 5, 2 }, { 3, 0 }, { 6, 3 }, { 7, 1 } };
+    struct Shot { int preset, tab; };   // tab = which LFO the modulation section shows
+    const Shot shots[] = { { 1, 0 }, { 5, 1 }, { 3, 0 }, { 6, 1 }, { 7, 0 } };
     for (const auto& sh : shots)
     {
         proc->setCurrentProgram (sh.preset);
-        dynamic_cast<LatticeEditor&> (*ed).showTab (sh.tab);
+        dynamic_cast<LatticeEditor&> (*ed).showLfo (sh.tab);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (400);   // geometry rebuild timer
 
         juce::AudioBuffer<float> buf (2, 512);

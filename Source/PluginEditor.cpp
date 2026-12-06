@@ -1,10 +1,44 @@
 #include "PluginEditor.h"
 
-#include "ui/Theme.h"
-
 namespace
 {
-    constexpr int kTopBar = 44, kInspectorW = 320, kPalette = 84, kKeyboard = 78, kRowH = 26, kTabH = 30;
+    // Lay out knobs three to a row inside `area`, consuming the rows used.
+    void layoutKnobs (juce::Rectangle<int>& area, const std::vector<KnobCell*>& cells, int cellH)
+    {
+        const int cols = 3, cellW = area.getWidth() / cols;
+        for (size_t i = 0; i < cells.size(); i += (size_t) cols)
+        {
+            auto row = area.removeFromTop (cellH);
+            for (size_t k = i; k < juce::jmin (cells.size(), i + (size_t) cols); ++k)
+                cells[k]->setBounds (row.removeFromLeft (cellW));
+        }
+    }
+
+    // Lay out pills by text width (so short and long labels both fit), squeezing if the row is too tight.
+    void layoutPills (juce::Rectangle<int> row, const juce::OwnedArray<juce::TextButton>& pills, int gap)
+    {
+        const juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
+        std::vector<float> w;
+        float total = (float) gap * (float) (pills.size() - 1);
+        for (auto* p : pills) { w.push_back (textWidth (font, p->getButtonText()) + 20.0f); total += w.back(); }
+        const float k = total > (float) row.getWidth() ? ((float) row.getWidth() - (float) gap * (float) (pills.size() - 1)) / (total - (float) gap * (float) (pills.size() - 1)) : 1.0f;
+        for (int i = 0; i < pills.size(); ++i)
+        {
+            pills[i]->setBounds (row.removeFromLeft ((int) std::round (w[(size_t) i] * k)));
+            row.removeFromLeft (gap);
+        }
+    }
+
+    // Equal-width tiles in a row.
+    void layoutTiles (juce::Rectangle<int> row, juce::OwnedArray<juce::TextButton>& tiles, int from, int count, int gap)
+    {
+        const int w = (row.getWidth() - gap * (count - 1)) / count;
+        for (int i = from; i < from + count && i < tiles.size(); ++i)
+        {
+            tiles[i]->setBounds (row.removeFromLeft (w));
+            row.removeFromLeft (gap);
+        }
+    }
 }
 
 LatticeEditor::LatticeEditor (LatticeProcessor& p)
@@ -13,25 +47,13 @@ LatticeEditor::LatticeEditor (LatticeProcessor& p)
 {
     using namespace juce;
 
-    auto scheme = LookAndFeel_V4::getMidnightColourScheme();
-    scheme.setUIColour (LookAndFeel_V4::ColourScheme::windowBackground, Theme::windowBg);
-    scheme.setUIColour (LookAndFeel_V4::ColourScheme::widgetBackground, Theme::panelBg);
-    scheme.setUIColour (LookAndFeel_V4::ColourScheme::outline, Theme::panelEdge);
-    scheme.setUIColour (LookAndFeel_V4::ColourScheme::defaultFill, Theme::accent);
-    scheme.setUIColour (LookAndFeel_V4::ColourScheme::highlightedFill, Theme::tileOn);
-    lnf.setColourScheme (scheme);
-    lnf.setColour (Slider::thumbColourId, Theme::accent);
-    lnf.setColour (Slider::trackColourId, Theme::accent.withAlpha (0.55f));
-    lnf.setColour (Slider::rotarySliderFillColourId, Theme::accent);
-    lnf.setColour (TextButton::buttonOnColourId, Theme::tileOn);
-    lnf.setColour (TextButton::textColourOnId, Theme::accent);
     setLookAndFeel (&lnf);
-
     addAndMakeVisible (canvas);
 
-    // Presets
+    // Top bar: preset pager and status
     for (int i = 0; i < proc.getNumPrograms(); ++i)
         presetBox.addItem (proc.getProgramName (i), i + 1);
+    presetBox.getProperties().set ("flat", true);
     presetBox.setSelectedItemIndex (proc.getCurrentProgram(), dontSendNotification);
     presetBox.onChange = [this] { pickPreset (presetBox.getSelectedItemIndex()); };
     prevPreset.onClick = [this] { const int n = proc.getNumPrograms(); pickPreset ((proc.getCurrentProgram() + n - 1) % n); };
@@ -40,77 +62,13 @@ LatticeEditor::LatticeEditor (LatticeProcessor& p)
     addAndMakeVisible (prevPreset);
     addAndMakeVisible (nextPreset);
 
-    // Shape (not attached: picking a shape by hand also moves the mallet and mics)
-    shapeBox.addItemList (proc.apvts.getParameter (ParamID::shape)->getAllValueStrings(), 1);
-    shapeBox.setSelectedItemIndex ((int) proc.apvts.getRawParameterValue (ParamID::shape)->load(), dontSendNotification);
-    shapeBox.onChange = [this] { pickShape (shapeBox.getSelectedItemIndex()); };
-    addAndMakeVisible (shapeBox);
-
     status.setColour (Label::textColourId, Theme::textDim);
+    status.setFont (Font (FontOptions (11.0f)));
     status.setJustificationType (Justification::centredRight);
     addAndMakeVisible (status);
 
-    // Inspector tabs
-    tabs.push_back ({ "BODY", {} });
-    addSlider (tabs.back(), ParamID::stiffness, "Stiffness");
-    addSlider (tabs.back(), ParamID::decay, "Decay");
-    addSlider (tabs.back(), ParamID::brightness, "Brightness");
-    addSlider (tabs.back(), ParamID::tension, "Tension mod");
-    addSlider (tabs.back(), ParamID::releaseMute, "Release mute");
-    addSlider (tabs.back(), ParamID::transpose, "Transpose");
-    addHeader (tabs.back(), "Rattle (snare wires, buzzing bridge)");
-    addSlider (tabs.back(), ParamID::rattle, "Rattle");
-    addSlider (tabs.back(), ParamID::rattleGap, "Gap");
-
-    tabs.push_back ({ "EXCITE", {} });
-    addCombo (tabs.back(), ParamID::exciter, "Type");
-    addSlider (tabs.back(), ParamID::hardness, "Hardness");
-    addSlider (tabs.back(), ParamID::bowSpeed, "Bow speed");
-    addHeader (tabs.back(), "Roll (re-strikes while a key is held)");
-    addSlider (tabs.back(), ParamID::rollRate, "Roll rate");
-    addSlider (tabs.back(), ParamID::rollJitter, "Jitter");
-    addHeader (tabs.back(), "Audio input");
-    addCombo (tabs.back(), ParamID::playMode, "Mode");
-    addSlider (tabs.back(), ParamID::inputGain, "Input drive");
-    addSlider (tabs.back(), ParamID::resonatorNote, "Resonator note");
-
-    tabs.push_back ({ "MOD", {} });
-    addHeader (tabs.back(), "LFO 1");
-    addCombo (tabs.back(), ParamID::lfo1Target, "Target");
-    addCombo (tabs.back(), ParamID::lfo1Shape, "Shape");
-    addSlider (tabs.back(), ParamID::lfo1Rate, "Rate");
-    addSlider (tabs.back(), ParamID::lfo1Depth, "Depth");
-    addHeader (tabs.back(), "LFO 2");
-    addCombo (tabs.back(), ParamID::lfo2Target, "Target");
-    addCombo (tabs.back(), ParamID::lfo2Shape, "Shape");
-    addSlider (tabs.back(), ParamID::lfo2Rate, "Rate");
-    addSlider (tabs.back(), ParamID::lfo2Depth, "Depth");
-
-    tabs.push_back ({ "OUTPUT", {} });
-    addSlider (tabs.back(), ParamID::gain, "Gain");
-    addSlider (tabs.back(), ParamID::reverbMix, "Reverb mix");
-    addSlider (tabs.back(), ParamID::reverbSize, "Reverb size");
-    addCombo (tabs.back(), ParamID::micMode, "Mics read");
-    addSlider (tabs.back(), ParamID::polyphony, "Polyphony");
-    addSlider (tabs.back(), ParamID::bendRange, "Bend range");
-    addCombo (tabs.back(), ParamID::oversampling, "Oversampling");
-
-    for (int i = 0; i < (int) tabs.size(); ++i)
-    {
-        auto* b = tabButtons.add (new TextButton (tabs[(size_t) i].title));
-        b->setConnectedEdges ((i > 0 ? Button::ConnectedOnLeft : 0) | (i + 1 < (int) tabs.size() ? Button::ConnectedOnRight : 0));
-        b->onClick = [this, i] { showTab (i); };
-        addAndMakeVisible (b);
-    }
-
-    // Bottom palette: shapes and exciters as tiles
-    const auto shapes = proc.apvts.getParameter (ParamID::shape)->getAllValueStrings();
-    for (int i = 0; i < shapes.size(); ++i)
-    {
-        auto* b = shapeTiles.add (new TextButton (shapes[i]));
-        b->onClick = [this, i] { pickShape (i); };
-        addAndMakeVisible (b);
-    }
+    // Left panel: exciter, body, rattle
+    secExciter = addSection ("Exciter");
     const StringArray exNames { "Mallet", "Brush", "Bow", "Drone", "Audio in" };
     const StringArray exTips { "A single strike; set Roll rate for repeated hits",
                                "A soft, noisy swish",
@@ -119,31 +77,50 @@ LatticeEditor::LatticeEditor (LatticeProcessor& p)
                                "Only the audio input excites the body" };
     for (int i = 0; i < exNames.size(); ++i)
     {
-        auto* b = exciterTiles.add (new TextButton (exNames[i]));
+        auto* b = addPill (exciterTiles, exNames[i], true);
         b->setTooltip (exTips[i]);
         b->onClick = [this, i] { setChoice (ParamID::exciter, i); };
-        addAndMakeVisible (b);
     }
+    exciterKnobs = { addKnob (ParamID::hardness, "Hardness"), addKnob (ParamID::bowSpeed, "Bow speed"),
+                     addKnob (ParamID::rollRate, "Roll rate"), addKnob (ParamID::rollJitter, "Jitter"),
+                     addKnob (ParamID::inputGain, "Input drive"), addKnob (ParamID::resonatorNote, "Resonator") };
+    modeCombo = addCombo (ParamID::playMode, "Mode");
+
+    secBody = addSection ("Body");
+    bodyKnobs = { addKnob (ParamID::stiffness, "Stiffness"), addKnob (ParamID::decay, "Decay"),
+                  addKnob (ParamID::brightness, "Brightness"), addKnob (ParamID::tension, "Tension"),
+                  addKnob (ParamID::releaseMute, "Mute"), addKnob (ParamID::transpose, "Transpose") };
+    secRattle = addSection ("Rattle");
+    rattleKnobs = { addKnob (ParamID::rattle, "Rattle"), addKnob (ParamID::rattleGap, "Gap") };
+
+    // Centre: body shapes as tiles above the instrument
+    const auto shapes = proc.apvts.getParameter (ParamID::shape)->getAllValueStrings();
+    for (int i = 0; i < shapes.size(); ++i)
+        addPill (shapeTiles, shapes[i], false)->onClick = [this, i] { pickShape (i); };
+
+    // Right panel: modulation (one LFO shown at a time), output
+    secMod = addSection ("Modulation");
+    for (int i = 0; i < 2; ++i)
+        addPill (lfoTabs, "LFO " + String (i + 1), true)->onClick = [this, i] { showLfo (i); };
+    lfoCombos[0][0] = addCombo (ParamID::lfo1Target, "Target");
+    lfoCombos[0][1] = addCombo (ParamID::lfo1Shape, "Shape");
+    lfoCombos[1][0] = addCombo (ParamID::lfo2Target, "Target");
+    lfoCombos[1][1] = addCombo (ParamID::lfo2Shape, "Shape");
+    lfoKnobs[0] = { addKnob (ParamID::lfo1Rate, "Rate"), addKnob (ParamID::lfo1Depth, "Depth") };
+    lfoKnobs[1] = { addKnob (ParamID::lfo2Rate, "Rate"), addKnob (ParamID::lfo2Depth, "Depth") };
+
+    secOut = addSection ("Output");
+    outputKnobs = { addKnob (ParamID::gain, "Gain"), addKnob (ParamID::reverbMix, "Reverb mix"), addKnob (ParamID::reverbSize, "Reverb size") };
+    micCombo = addCombo (ParamID::micMode, "Mics read");
+    oversampleCombo = addCombo (ParamID::oversampling, "Oversampling");
+    voiceKnobs = { addKnob (ParamID::polyphony, "Polyphony"), addKnob (ParamID::bendRange, "Bend range") };
 
     keyboard.setAvailableRange (24, 96);
+    keyboard.setColour (MidiKeyboardComponent::keyDownOverlayColourId, Theme::accent.withAlpha (0.55f));
+    keyboard.setColour (MidiKeyboardComponent::mouseOverKeyOverlayColourId, Theme::accent.withAlpha (0.25f));
     addAndMakeVisible (keyboard);
 
-    const std::array<const char*, 4> macroIds { ParamID::decay, ParamID::brightness, ParamID::hardness, ParamID::reverbMix };
-    const std::array<const char*, 4> macroNames { "Decay", "Bright", "Hard", "Reverb" };
-    for (size_t i = 0; i < 4; ++i)
-    {
-        macros[i].setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-        macros[i].setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
-        macroAtts[i] = std::make_unique<SliderAttachment> (proc.apvts, macroIds[i], macros[i]);
-        addAndMakeVisible (macros[i]);
-        macroLabels[i].setText (macroNames[i], dontSendNotification);
-        macroLabels[i].setJustificationType (Justification::centred);
-        macroLabels[i].setColour (Label::textColourId, Theme::textDim);
-        macroLabels[i].setFont (FontOptions (11.0f));
-        addAndMakeVisible (macroLabels[i]);
-    }
-
-    showTab (0);
+    showLfo (0);
     setResizable (true, true);
     setResizeLimits (1000, 700, 2200, 1400);
     setSize (1200, 800);
@@ -157,56 +134,46 @@ LatticeEditor::~LatticeEditor()
     setLookAndFeel (nullptr);
 }
 
-void LatticeEditor::addSlider (Tab& t, const char* id, const juce::String& text)
+KnobCell* LatticeEditor::addKnob (const char* paramId, const juce::String& name)
 {
-    auto row = std::make_unique<Row>();
-    row->label.setText (text, juce::dontSendNotification);
-    row->label.setColour (juce::Label::textColourId, Theme::text);
-    row->slider = std::make_unique<juce::Slider> (juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-    row->slider->setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 20);
-    row->sAtt = std::make_unique<SliderAttachment> (proc.apvts, id, *row->slider);
-    addChildComponent (row->label);
-    addChildComponent (*row->slider);
-    t.rows.push_back (std::move (row));
+    auto* k = knobStore.add (new KnobCell (proc.apvts, paramId, name));
+    addAndMakeVisible (k);
+    return k;
 }
 
-void LatticeEditor::addCombo (Tab& t, const char* id, const juce::String& text)
+ComboCell* LatticeEditor::addCombo (const char* paramId, const juce::String& name)
 {
-    auto row = std::make_unique<Row>();
-    row->label.setText (text, juce::dontSendNotification);
-    row->label.setColour (juce::Label::textColourId, Theme::text);
-    row->combo = std::make_unique<juce::ComboBox>();
-    row->combo->addItemList (proc.apvts.getParameter (id)->getAllValueStrings(), 1);
-    row->cAtt = std::make_unique<ComboAttachment> (proc.apvts, id, *row->combo);
-    addChildComponent (row->label);
-    addChildComponent (*row->combo);
-    t.rows.push_back (std::move (row));
+    auto* c = comboStore.add (new ComboCell (proc.apvts, paramId, name));
+    addAndMakeVisible (c);
+    return c;
 }
 
-void LatticeEditor::addHeader (Tab& t, const juce::String& text)
+SectionHeader* LatticeEditor::addSection (const juce::String& title)
 {
-    auto row = std::make_unique<Row>();
-    row->header = true;
-    row->label.setText (text, juce::dontSendNotification);
-    row->label.setColour (juce::Label::textColourId, Theme::textDim);
-    row->label.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-    addChildComponent (row->label);
-    t.rows.push_back (std::move (row));
+    auto* s = sectionStore.add (new SectionHeader (title));
+    addAndMakeVisible (s);
+    return s;
 }
 
-void LatticeEditor::showTab (int index)
+juce::TextButton* LatticeEditor::addPill (juce::OwnedArray<juce::TextButton>& into, const juce::String& text, bool pill)
 {
-    currentTab = juce::jlimit (0, (int) tabs.size() - 1, index);
-    for (int i = 0; i < (int) tabs.size(); ++i)
+    auto* b = into.add (new juce::TextButton (text));
+    if (pill)
+        b->getProperties().set ("pill", true);
+    addAndMakeVisible (b);
+    return b;
+}
+
+void LatticeEditor::showLfo (int index)
+{
+    currentLfo = juce::jlimit (0, 1, index);
+    for (int i = 0; i < 2; ++i)
     {
-        const bool on = i == currentTab;
-        tabButtons[i]->setToggleState (on, juce::dontSendNotification);
-        for (auto& r : tabs[(size_t) i].rows)
-        {
-            r->label.setVisible (on);
-            if (r->slider) r->slider->setVisible (on);
-            if (r->combo)  r->combo->setVisible (on);
-        }
+        const bool on = i == currentLfo;
+        lfoTabs[i]->setToggleState (on, juce::dontSendNotification);
+        lfoCombos[i][0]->setVisible (on);
+        lfoCombos[i][1]->setVisible (on);
+        for (auto* k : lfoKnobs[i]) k->setVisible (on);
     }
     resized();
     repaint();
@@ -248,15 +215,13 @@ void LatticeEditor::timerCallback()
     const int ex = (int) proc.apvts.getRawParameterValue (ParamID::exciter)->load();
     for (int i = 0; i < shapeTiles.size(); ++i)   shapeTiles[i]->setToggleState (i == shape, juce::dontSendNotification);
     for (int i = 0; i < exciterTiles.size(); ++i) exciterTiles[i]->setToggleState (i == ex, juce::dontSendNotification);
-    if (shapeBox.getSelectedItemIndex() != shape)
-        shapeBox.setSelectedItemIndex (shape, juce::dontSendNotification);
     if (presetBox.getSelectedItemIndex() != proc.getCurrentProgram())
         presetBox.setSelectedItemIndex (proc.getCurrentProgram(), juce::dontSendNotification);
 
     // The Hardness control means something different for each exciter.
     static const char* hardNames[] = { "Hardness", "Brush length", "Bow pressure", "Drone level", "Hardness" };
-    tabs[1].rows[1]->label.setText (hardNames[juce::jlimit (0, 4, ex)], juce::dontSendNotification);
-    tabs[1].rows[2]->label.setText (ex == 3 ? "Detune + air" : "Bow speed", juce::dontSendNotification);
+    exciterKnobs[0]->setCaption (hardNames[juce::jlimit (0, 4, ex)]);
+    exciterKnobs[1]->setCaption (ex == 3 ? "Detune + air" : "Bow speed");
 
     // Pitch ceiling of the explicit scheme at the highest (4x) internal rate.
     double maxHz = 0.0;
@@ -276,90 +241,125 @@ void LatticeEditor::timerCallback()
 
 void LatticeEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (Theme::windowBg);
+    using namespace Theme;
+    g.fillAll (windowBg);
     auto b = getLocalBounds();
 
-    auto top = b.removeFromTop (kTopBar);
-    g.setColour (Theme::panelBg);
+    // Top bar
+    auto top = b.removeFromTop (topBarH);
+    g.setColour (panelBg);
     g.fillRect (top);
-    g.setColour (Theme::accent);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+    g.setColour (panelEdge);
+    g.drawHorizontalLine (top.getBottom() - 1, 0.0f, (float) getWidth());
+    g.setColour (accent);
+    g.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold).withKerningFactor (0.12f)));
     g.drawText ("LATTICE", top.reduced (16, 0), juce::Justification::centredLeft);
 
-    auto inspector = getLocalBounds().withTrimmedTop (kTopBar).withTrimmedBottom (kKeyboard + kPalette)
-                                     .removeFromRight (kInspectorW);
-    g.setColour (Theme::panelBg);
-    g.fillRect (inspector);
-    g.setColour (Theme::panelEdge);
-    g.drawVerticalLine (inspector.getX(), (float) inspector.getY(), (float) inspector.getBottom());
+    // Preset pager
+    const auto pager = pagerBounds.toFloat().reduced (0.5f);
+    g.setColour (canvasBg);
+    g.fillRoundedRectangle (pager, 6.0f);
+    g.setColour (panelEdge);
+    g.drawRoundedRectangle (pager, 6.0f, 1.0f);
 
-    auto palette = getLocalBounds().withTrimmedBottom (kKeyboard).removeFromBottom (kPalette);
-    g.setColour (Theme::panelBg);
-    g.fillRect (palette);
-    g.setColour (Theme::panelEdge);
-    g.drawHorizontalLine (palette.getY(), (float) palette.getX(), (float) palette.getRight());
-    g.setColour (Theme::textDim);
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-    auto rows = palette.reduced (12, 6);
-    g.drawText ("BODY", rows.removeFromTop (rows.getHeight() / 2).removeFromLeft (70), juce::Justification::centredLeft);
-    g.drawText ("EXCITER", rows.removeFromLeft (70), juce::Justification::centredLeft);
+    // Side panels
+    auto keys = b.removeFromBottom (keyboardH);
+    g.setColour (panelBg);
+    g.fillRect (b.removeFromLeft (sidePanelW));
+    g.fillRect (b.removeFromRight (sidePanelW));
+    g.setColour (panelEdge);
+    g.drawVerticalLine (sidePanelW - 1, (float) top.getBottom(), (float) keys.getY());
+    g.drawVerticalLine (getWidth() - sidePanelW, (float) top.getBottom(), (float) keys.getY());
+
+    // Instrument well
+    g.setColour (panelEdge);
+    g.drawRoundedRectangle (wellBounds.toFloat().reduced (0.5f), 4.0f, 1.0f);
+
+    // Keyboard strip
+    g.setColour (panelBg);
+    g.fillRect (keys);
+    g.setColour (panelEdge);
+    g.drawHorizontalLine (keys.getY(), 0.0f, (float) getWidth());
 }
 
 void LatticeEditor::resized()
 {
+    using namespace Theme;
     auto b = getLocalBounds();
-    auto top = b.removeFromTop (kTopBar).reduced (0, 8);
+
+    // Top bar
+    auto top = b.removeFromTop (topBarH).reduced (16, 9);
     top.removeFromLeft (130);
-    prevPreset.setBounds (top.removeFromLeft (26));
-    presetBox.setBounds (top.removeFromLeft (210).reduced (2, 0));
-    nextPreset.setBounds (top.removeFromLeft (26));
-    top.removeFromLeft (14);
-    shapeBox.setBounds (top.removeFromLeft (150));
-    status.setBounds (top.reduced (16, 0));
-
-    auto keys = b.removeFromBottom (kKeyboard);
-    auto macroArea = keys.removeFromRight (kInspectorW).reduced (10, 4);
-    const int mw = macroArea.getWidth() / 4;
-    for (size_t i = 0; i < 4; ++i)
+    status.setBounds (top.removeFromRight (330));
+    pagerBounds = juce::Rectangle<int> (juce::jmin (380, top.getWidth()), 30).withCentre ({ getWidth() / 2, topBarH / 2 });
     {
-        auto cell = macroArea.removeFromLeft (mw);
-        macroLabels[i].setBounds (cell.removeFromBottom (16));
-        macros[i].setBounds (cell);
+        auto r = pagerBounds;
+        prevPreset.setBounds (r.removeFromLeft (30).reduced (10, 9));
+        nextPreset.setBounds (r.removeFromRight (30).reduced (10, 9));
+        presetBox.setBounds (r);
     }
-    keyboard.setBounds (keys.reduced (4));
-    const int whiteKeys = 43;   // C1..C7 inclusive (24..96)
+
+    keyboard.setBounds (b.removeFromBottom (keyboardH).reduced (4));
     keyboard.setLowestVisibleKey (24);
-    keyboard.setKeyWidth ((float) keyboard.getWidth() / (float) whiteKeys);
+    keyboard.setKeyWidth ((float) keyboard.getWidth() / 43.0f);   // C1..C7 inclusive
 
-    auto palette = b.removeFromBottom (kPalette).reduced (12, 6);
-    auto shapeRow = palette.removeFromTop (palette.getHeight() / 2).withTrimmedLeft (70).reduced (0, 3);
-    auto exRow = palette.withTrimmedLeft (70).reduced (0, 3);
+    auto left = b.removeFromLeft (sidePanelW).reduced (pad, pad);
+    auto right = b.removeFromRight (sidePanelW).reduced (pad, pad);
+
+    // One knob row height for both panels, shrunk when the window is short.
+    const int leftFixed = 3 * (sectionH + gap) + (pillH + gap) + (comboH + gap) + 2 * gap;
+    const int cellH = juce::jlimit (64, 90, (left.getHeight() - leftFixed) / 5);
+
+    // Left panel
+    secExciter->setBounds (left.removeFromTop (sectionH)); left.removeFromTop (gap);
+    layoutPills (left.removeFromTop (pillH), exciterTiles, 2); left.removeFromTop (gap);
+    layoutKnobs (left, exciterKnobs, cellH);
+    modeCombo->setBounds (left.removeFromTop (comboH).removeFromLeft (132)); left.removeFromTop (gap);
+    secBody->setBounds (left.removeFromTop (sectionH)); left.removeFromTop (gap);
+    layoutKnobs (left, bodyKnobs, cellH); left.removeFromTop (gap);
+    secRattle->setBounds (left.removeFromTop (sectionH)); left.removeFromTop (gap);
+    layoutKnobs (left, rattleKnobs, cellH);
+
+    // Right panel
+    secMod->setBounds (right.removeFromTop (sectionH)); right.removeFromTop (gap);
+    layoutPills (right.removeFromTop (pillH), lfoTabs, 6); right.removeFromTop (gap);
     {
-        const int gap = 5, n = shapeTiles.size();
-        const int w = (shapeRow.getWidth() - gap * (n - 1)) / n;
-        for (auto* t : shapeTiles) { t->setBounds (shapeRow.removeFromLeft (w)); shapeRow.removeFromLeft (gap); }
-    }
-    for (auto* t : exciterTiles) { t->setBounds (exRow.removeFromLeft (96)); exRow.removeFromLeft (5); }
-
-    auto inspector = b.removeFromRight (kInspectorW).reduced (14, 10);
-    auto tabRow = inspector.removeFromTop (kTabH);
-    const int tw = tabRow.getWidth() / juce::jmax (1, tabButtons.size());
-    for (auto* t : tabButtons) t->setBounds (tabRow.removeFromLeft (tw));
-    inspector.removeFromTop (10);
-
-    for (auto& r : tabs[(size_t) currentTab].rows)
-    {
-        auto row = inspector.removeFromTop (kRowH).withTrimmedBottom (4);
-        if (r->header)
+        auto row = right.removeFromTop (comboH);
+        const int w = (row.getWidth() - 12) / 2;
+        for (int i = 0; i < 2; ++i)
         {
-            row = row.withTrimmedTop (2);
-            r->label.setBounds (row);
-            continue;
+            auto r = row;
+            lfoCombos[i][0]->setBounds (r.removeFromLeft (w));
+            r.removeFromLeft (12);
+            lfoCombos[i][1]->setBounds (r.removeFromLeft (w));
         }
-        r->label.setBounds (row.removeFromLeft (104));
-        if (r->slider) r->slider->setBounds (row);
-        if (r->combo)  r->combo->setBounds (row.reduced (0, 1));
     }
+    right.removeFromTop (gap);
+    {
+        auto a0 = right.removeFromTop (cellH);
+        auto a1 = a0;
+        layoutKnobs (a0, lfoKnobs[0], cellH);
+        layoutKnobs (a1, lfoKnobs[1], cellH);
+    }
+    right.removeFromTop (gap);
+    secOut->setBounds (right.removeFromTop (sectionH)); right.removeFromTop (gap);
+    layoutKnobs (right, outputKnobs, cellH); right.removeFromTop (gap);
+    {
+        auto row = right.removeFromTop (comboH);
+        const int w = (row.getWidth() - 12) / 2;
+        micCombo->setBounds (row.removeFromLeft (w));
+        row.removeFromLeft (12);
+        oversampleCombo->setBounds (row.removeFromLeft (w));
+    }
+    right.removeFromTop (gap);
+    layoutKnobs (right, voiceKnobs, cellH);
 
-    canvas.setBounds (b);
+    // Centre: two rows of body tiles, then the instrument well
+    auto centre = b.reduced (12, 12);
+    layoutTiles (centre.removeFromTop (tileH), shapeTiles, 0, 5, 6);
+    centre.removeFromTop (6);
+    layoutTiles (centre.removeFromTop (tileH), shapeTiles, 5, 5, 6);
+    centre.removeFromTop (10);
+    wellBounds = centre;
+    canvas.setBounds (centre.reduced (1));
 }

@@ -3,7 +3,9 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "PluginProcessor.h"
+#include "ui/LatticeLookAndFeel.h"
 #include "ui/MeshCanvas.h"
+#include "ui/Widgets.h"
 
 class LatticeEditor : public juce::AudioProcessorEditor,
                       private juce::Timer
@@ -15,50 +17,51 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // For the snapshot tool.
-    void showTab (int index);
+    // Which LFO the modulation section shows (0 or 1); also used by the snapshot tool.
+    void showLfo (int index);
 
 private:
-    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
-    using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    KnobCell* addKnob (const char* paramId, const juce::String& name);
+    ComboCell* addCombo (const char* paramId, const juce::String& name);
+    juce::TextButton* addPill (juce::OwnedArray<juce::TextButton>& into, const juce::String& text, bool pill);
+    SectionHeader* addSection (const juce::String& title);
 
-    struct Row
-    {
-        juce::Label label;
-        std::unique_ptr<juce::Slider> slider;
-        std::unique_ptr<juce::ComboBox> combo;
-        std::unique_ptr<SliderAttachment> sAtt;
-        std::unique_ptr<ComboAttachment> cAtt;
-        bool header = false;
-    };
-    struct Tab { juce::String title; std::vector<std::unique_ptr<Row>> rows; };
-
-    void addSlider (Tab&, const char* paramId, const juce::String& label);
-    void addCombo (Tab&, const char* paramId, const juce::String& label);
-    void addHeader (Tab&, const juce::String& text);
     void setChoice (const char* paramId, int index);
     void pickShape (int index);
     void pickPreset (int index);
     void timerCallback() override;
 
     LatticeProcessor& proc;
-    juce::LookAndFeel_V4 lnf;
+    LatticeLookAndFeel lnf;
 
     MeshCanvas canvas;
-    juce::ComboBox presetBox, shapeBox;
-    juce::TextButton prevPreset { "<" }, nextPreset { ">" };
+    juce::ComboBox presetBox;
+    juce::ArrowButton prevPreset { "prev", 0.5f, Theme::textDim }, nextPreset { "next", 0.0f, Theme::textDim };
     juce::Label status;
 
-    std::vector<Tab> tabs;
-    juce::OwnedArray<juce::TextButton> tabButtons;
-    int currentTab = 0;
+    juce::OwnedArray<KnobCell> knobStore;
+    juce::OwnedArray<ComboCell> comboStore;
+    juce::OwnedArray<SectionHeader> sectionStore;
 
-    juce::OwnedArray<juce::TextButton> shapeTiles, exciterTiles;
+    // Left panel
+    SectionHeader *secExciter = nullptr, *secBody = nullptr, *secRattle = nullptr;
+    juce::OwnedArray<juce::TextButton> exciterTiles;
+    std::vector<KnobCell*> exciterKnobs, bodyKnobs, rattleKnobs;
+    ComboCell* modeCombo = nullptr;
 
+    // Centre
+    juce::OwnedArray<juce::TextButton> shapeTiles;
+
+    // Right panel
+    SectionHeader *secMod = nullptr, *secOut = nullptr;
+    juce::OwnedArray<juce::TextButton> lfoTabs;
+    ComboCell* lfoCombos[2][2] {};
+    std::vector<KnobCell*> lfoKnobs[2], outputKnobs, voiceKnobs;
+    ComboCell *micCombo = nullptr, *oversampleCombo = nullptr;
+    int currentLfo = 0;
+
+    juce::Rectangle<int> wellBounds, pagerBounds;
     juce::MidiKeyboardComponent keyboard;
-    std::array<juce::Slider, 4> macros;
-    std::array<juce::Label, 4> macroLabels;
-    std::array<std::unique_ptr<SliderAttachment>, 4> macroAtts;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LatticeEditor)
 };
