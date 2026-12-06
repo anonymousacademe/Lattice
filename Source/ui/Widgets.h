@@ -77,7 +77,7 @@ public:
     {
         // Dial on top (capped at the design's 52 px), name and value stacked directly under it.
         auto r = getLocalBounds();
-        const int d = juce::jmax (24, juce::jmin ({ r.getWidth(), 52, r.getHeight() - 30 }));
+        const int d = juce::jmax (24, juce::jmin (r.getWidth(), 52, r.getHeight() - 30));
         slider.setBounds (r.removeFromTop (d).withSizeKeepingCentre (d, d));
         r.removeFromTop (3);
         nameLabel.setBounds (r.removeFromTop (13));
