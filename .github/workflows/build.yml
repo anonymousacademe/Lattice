@@ -1,0 +1,63 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  engine-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run engine tests
+        run: |
+          cmake -B build -DPS2D_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          ./build/engine_tests
+
+  plugin:
+    needs: engine-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS
+          - os: windows-latest
+            name: Windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (macOS universal)
+        if: runner.os == 'macOS'
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DPS2D_BUILD_TESTS=OFF
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -DPS2D_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          ART=build/Lattice_artefacts/Release
+          cp -R "$ART/VST3/Lattice.vst3" dist/
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            cp -R "$ART/AU/Lattice.component" dist/
+            cp -R "$ART/Standalone/Lattice.app" dist/
+            # Ad-hoc sign so Apple Silicon will load the bundles.
+            codesign --force --deep -s - dist/Lattice.vst3 dist/Lattice.component dist/Lattice.app
+          else
+            cp "$ART/Standalone/Lattice.exe" dist/
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lattice-${{ matrix.name }}
+          path: dist

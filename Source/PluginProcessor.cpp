@@ -1,0 +1,275 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using namespace ps2d;
+
+namespace
+{
+    juce::StringArray shapeNames()
+    {
+        juce::StringArray s;
+        for (int i = 0; i < (int) ShapePreset::NumPresets; ++i)
+            s.add (shapeName ((ShapePreset) i));
+        return s;
+    }
+
+    float stiffnessToBending (ShapePreset shape, float stiffness)
+    {
+        return stiffness * stiffness * Geometry::maxBending (shape);
+    }
+}
+
+//==============================================================================
+juce::AudioProcessorValueTreeState::ParameterLayout LatticeProcessor::createLayout()
+{
+    using namespace juce;
+    std::vector<std::unique_ptr<RangedAudioParameter>> p;
+    auto pct = [] (const char* id, const char* name, float def)
+    {
+        return std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (0.0f, 1.0f), def,
+                                                      AudioParameterFloatAttributes().withStringFromValueFunction (
+                                                          [] (float v, int) { return String (roundToInt (v * 100.0f)) + "%"; }));
+    };
+    auto withUnit = [] (const char* unit, int decimals)
+    {
+        return AudioParameterFloatAttributes().withLabel (unit).withStringFromValueFunction (
+            [unit, decimals] (float v, int) { return String (v, decimals) + " " + unit; });
+    };
+
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::shape, 1 }, "Shape", shapeNames(), (int) ShapePreset::SquareMembrane));
+    p.push_back (pct (ParamID::stiffness, "Stiffness", 0.3f));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::decay, 1 }, "Decay",
+                                                        NormalisableRange<float> (0.05f, 15.0f, 0.0f, 0.35f), 2.5f,
+                                                        withUnit ("s", 2)));
+    p.push_back (pct (ParamID::brightness, "Brightness", 0.6f));
+    p.push_back (pct (ParamID::tension, "Tension mod", 0.3f));
+    p.push_back (pct (ParamID::releaseMute, "Release mute", 0.0f));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::exciter, 1 }, "Exciter",
+                                                         StringArray { "Mallet", "Brush", "Audio only" }, 0));
+    p.push_back (pct (ParamID::hardness, "Hardness", 0.6f));
+    p.push_back (pct (ParamID::exciterX, "Exciter X", 0.31f));
+    p.push_back (pct (ParamID::exciterY, "Exciter Y", 0.37f));
+    p.push_back (pct (ParamID::micLX, "Mic L X", 0.62f));
+    p.push_back (pct (ParamID::micLY, "Mic L Y", 0.58f));
+    p.push_back (pct (ParamID::micRX, "Mic R X", 0.72f));
+    p.push_back (pct (ParamID::micRY, "Mic R Y", 0.35f));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::micMode, 1 }, "Mic reads",
+                                                         StringArray { "Velocity", "Displacement" }, 0));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::gain, 1 }, "Gain",
+                                                        NormalisableRange<float> (-36.0f, 12.0f), 0.0f,
+                                                        withUnit ("dB", 1)));
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ParamID::polyphony, 1 }, "Polyphony", 1, Engine::MaxVoices, 2));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::playMode, 1 }, "Mode",
+                                                         StringArray { "Instrument", "Resonator" }, 0));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::inputGain, 1 }, "Input drive",
+                                                        NormalisableRange<float> (-60.0f, 12.0f), -60.0f,
+                                                        AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction (
+                                                            [] (float v, int) { return v <= -59.9f ? String ("Off") : String (v, 1) + " dB"; })));
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ParamID::resonatorNote, 1 }, "Resonator note", 24, 96, 45,
+                                                      AudioParameterIntAttributes().withStringFromValueFunction (
+                                                          [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 4); })));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::bendRange, 1 }, "Bend range",
+                                                        NormalisableRange<float> (0.0f, 24.0f, 1.0f), 2.0f,
+                                                        withUnit ("st", 0)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::oversampling, 1 }, "Min oversampling",
+                                                         StringArray { "1x", "2x", "4x" }, 0));
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ParamID::transpose, 1 }, "Transpose", -36, 24, 0,
+                                                      AudioParameterIntAttributes().withStringFromValueFunction (
+                                                          [] (int v, int) { return (v > 0 ? "+" : "") + String (v) + " st"; })));
+    return { p.begin(), p.end() };
+}
+
+//==============================================================================
+LatticeProcessor::LatticeProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "LatticeState", createLayout())
+{
+    events.reserve (1024);
+    rebuildGeometryIfNeeded (true);
+    startTimerHz (20);
+}
+
+LatticeProcessor::~LatticeProcessor()
+{
+    stopTimer();
+}
+
+bool LatticeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+    if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono())
+        return false;
+    const auto in = layouts.getMainInputChannelSet();
+    return in.isDisabled() || in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+}
+
+void LatticeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    engine.prepare (sampleRate, samplesPerBlock);
+    loadMeasurer.reset (sampleRate, samplesPerBlock);
+    keyboardState.reset();
+}
+
+EngineParams LatticeProcessor::readParams() const
+{
+    auto f = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
+    EngineParams e;
+    e.decaySec      = f (ParamID::decay);
+    e.brightness    = f (ParamID::brightness);
+    e.tensionMod    = f (ParamID::tension);
+    e.releaseMute   = f (ParamID::releaseMute);
+    e.exciter       = (ExciterType) (int) f (ParamID::exciter);
+    e.hardness      = f (ParamID::hardness);
+    e.exciterX      = f (ParamID::exciterX);
+    e.exciterY      = f (ParamID::exciterY);
+    e.micLX         = f (ParamID::micLX);
+    e.micLY         = f (ParamID::micLY);
+    e.micRX         = f (ParamID::micRX);
+    e.micRY         = f (ParamID::micRY);
+    e.micMode       = (MicMode) (int) f (ParamID::micMode);
+    e.gain          = juce::Decibels::decibelsToGain (f (ParamID::gain));
+    e.polyphony     = (int) f (ParamID::polyphony);
+    e.playMode      = (PlayMode) (int) f (ParamID::playMode);
+    const float in  = f (ParamID::inputGain);
+    e.inputGain     = in <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (in);
+    e.resonatorNote = (int) f (ParamID::resonatorNote);
+    e.bendRangeSemis = f (ParamID::bendRange);
+    e.oversampling  = 1 << (int) f (ParamID::oversampling);
+    e.transpose     = (int) f (ParamID::transpose);
+    return e;
+}
+
+void LatticeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    juce::AudioProcessLoadMeasurer::ScopedTimer timer (loadMeasurer, buffer.getNumSamples());
+
+    const int numSamples = buffer.getNumSamples();
+    keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
+
+    events.clear();
+    for (const auto meta : midi)
+    {
+        if (events.size() >= events.capacity())
+            break;
+        const auto m = meta.getMessage();
+        NoteEvent e;
+        e.sampleOffset = meta.samplePosition;
+        if (m.isNoteOn())                 { e.kind = NoteEvent::NoteOn;  e.note = m.getNoteNumber(); e.value = m.getFloatVelocity(); }
+        else if (m.isNoteOff())           { e.kind = NoteEvent::NoteOff; e.note = m.getNoteNumber(); }
+        else if (m.isPitchWheel())        { e.kind = NoteEvent::PitchBend; e.value = (float) (m.getPitchWheelValue() - 8192) / 8192.0f; }
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { e.kind = NoteEvent::AllNotesOff; }
+        else continue;
+        events.push_back (e);
+    }
+
+    engine.setParams (readParams());
+
+    const int numIn = getMainBusNumInputChannels();
+    const float* inputs[2] = { nullptr, nullptr };
+    for (int c = 0; c < juce::jmin (numIn, 2); ++c)
+        inputs[c] = buffer.getReadPointer (c);
+
+    // Output may alias input: copy input first (engine reads input sample n
+    // before writing output sample n, so in-place is safe per sample, but the
+    // left output would overwrite the right input). Use a small stack copy per chunk.
+    constexpr int chunk = 256;
+    float inCopy[2][chunk];
+    float outL[chunk], outR[chunk];
+    int done = 0, evStart = 0;
+    while (done < numSamples)
+    {
+        const int n = juce::jmin (chunk, numSamples - done);
+        const float* inPtrs[2];
+        for (int c = 0; c < juce::jmin (numIn, 2); ++c)
+        {
+            std::copy (inputs[c] + done, inputs[c] + done + n, inCopy[c]);
+            inPtrs[c] = inCopy[c];
+        }
+        int evEnd = evStart;
+        while (evEnd < (int) events.size() && events[(size_t) evEnd].sampleOffset < done + n)
+        {
+            events[(size_t) evEnd].sampleOffset -= done;
+            ++evEnd;
+        }
+        engine.process (numIn > 0 ? inPtrs : nullptr, juce::jmin (numIn, 2), outL, outR, n,
+                        events.data() + evStart, evEnd - evStart);
+        evStart = evEnd;
+
+        const int numOut = getMainBusNumOutputChannels();
+        if (numOut >= 2)
+        {
+            std::copy (outL, outL + n, buffer.getWritePointer (0, done));
+            std::copy (outR, outR + n, buffer.getWritePointer (1, done));
+        }
+        else if (numOut == 1)
+        {
+            auto* o = buffer.getWritePointer (0, done);
+            for (int i = 0; i < n; ++i) o[i] = 0.5f * (outL[i] + outR[i]);
+        }
+        done += n;
+    }
+    for (int c = getMainBusNumOutputChannels(); c < buffer.getNumChannels(); ++c)
+        buffer.clear (c, 0, numSamples);
+}
+
+//==============================================================================
+void LatticeProcessor::rebuildGeometryIfNeeded (bool force)
+{
+    const int shape = (int) apvts.getRawParameterValue (ParamID::shape)->load();
+    const float stiff = apvts.getRawParameterValue (ParamID::stiffness)->load();
+    const auto now = juce::Time::getMillisecondCounter();
+
+    if (! force)
+    {
+        if (shape == builtShape && std::abs (stiff - builtStiffness) < 1e-4f)
+            return;
+        // Debounce stiffness drags (an eigen solve takes up to ~0.1 s); shape changes apply at once.
+        if (shape != pendingShape || std::abs (stiff - pendingStiffness) > 1e-4f)
+        {
+            pendingShape = shape; pendingStiffness = stiff; lastParamChangeMs = now;
+            if (shape == builtShape)
+                return;
+        }
+        else if (shape == builtShape && now - lastParamChangeMs < 150)
+            return;
+    }
+
+    auto g = std::make_unique<Geometry> (Geometry::build ((ShapePreset) shape, stiffnessToBending ((ShapePreset) shape, stiff)));
+    displayGeometry = std::make_shared<const Geometry> (*g);
+    engine.publishGeometry (std::move (g));
+    builtShape = shape;
+    builtStiffness = stiff;
+}
+
+void LatticeProcessor::timerCallback()
+{
+    engine.collectGarbage();
+    rebuildGeometryIfNeeded (false);
+}
+
+//==============================================================================
+void LatticeProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (auto xml = apvts.copyState().createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void LatticeProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessorEditor* LatticeProcessor::createEditor()
+{
+    return new LatticeEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new LatticeProcessor();
+}
