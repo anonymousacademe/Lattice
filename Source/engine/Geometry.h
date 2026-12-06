@@ -5,6 +5,15 @@
 //   Anchor  - pinned, z == 0 always (Dirichlet boundary)
 //   Void    - empty space; springs to it do not exist (free / Neumann boundary)
 //
+// A scene places one or more *bodies* (discs, rectangles, lines) on the lattice.
+// Each body has its own tension, mass density and bending stiffness; bodies can be
+// coupled by explicit "bridge" springs between any two nodes.
+//
+// Stiffness operator (symmetric, positive definite on active nodes):
+//   Ks u  - weighted graph Laplacian (spring network)
+//   K  u  = Ks u + Ks (B (Ks u))   with B = diag(bending per node)
+// Equation of motion: M u'' = -c^2 K u, M = diag(mass).
+//
 // The engine is plain C++17 with no JUCE dependency so it can be unit-tested,
 // benchmarked, and later wrapped for Python to generate surrogate training data.
 
@@ -25,10 +34,18 @@ enum class ShapePreset : int
     Plate,          // square plate with bending stiffness, clamped edges
     Bar,            // narrow bar with bending, held at its two free-free nodal points
     Cymbal,         // circular plate held at the centre, free rim
+    TwinDrums,      // two drums a fifth apart, coupled by bridge springs
+    Kalimba,        // seven tuned tines clamped to a shared soundboard
+    HarpBoard,      // five tuned strings coupled to a soundboard
+    GongChain,      // three centre-held plates of falling size, chained
     NumPresets
 };
 
 const char* shapeName (ShapePreset s);
+
+// Where the mallet and the two mics start for each scene (normalised 0..1).
+struct SceneLayout { float exX, exY, micLX, micLY, micRX, micRY; };
+SceneLayout sceneLayout (ShapePreset s);
 
 struct Geometry
 {
@@ -36,49 +53,70 @@ struct Geometry
     static constexpr int P   = N + 2;     // padded side (one ring of void/anchor)
     static constexpr int Len = P * P;
 
+    struct Bridge { int a = 0, b = 0; float k = 0.0f; };
+
     ShapePreset shape = ShapePreset::SquareMembrane;
-    float bending = 0.0f;                 // beta in K = L + beta * L^2
+    float bendScale = 0.0f;               // global multiplier on per-body bending
 
     std::vector<NodeType> type;           // size Len
+    std::vector<float> invMass;           // 1/m for active nodes, else 0 (size Len)
     std::vector<float> active;            // 1 for active nodes, else 0 (size Len)
-    std::vector<float> degree;            // # non-void neighbours (size Len)
+    std::vector<float> kR, kD;            // spring to the right / below neighbour (size Len)
+    std::vector<float> bend;              // B diagonal (size Len)
+    std::vector<Bridge> bridges;          // extra springs between arbitrary active nodes
     std::vector<int> activeIndex;         // padded indices of active nodes
     int numActive = 0;
+    bool hasBending = false;
 
-    // Extreme eigenvalues of the per-unit stiffness operator K on active nodes.
+    // Bounding box of active nodes in padded coordinates (inclusive). Loops
+    // only visit this box, so a string or a small scene costs far less than a plate.
+    int bx0 = 1, bx1 = N, by0 = 1, by1 = N;
+
+    // Extreme eigenvalues of M^-1 K (the squared angular frequencies per unit c^2).
     double lambdaMin = 1.0;
     double lambdaMax = 8.0;
-    double lambdaMaxL = 8.0;              // largest eigenvalue of L alone (for damping limits)
+    double lambdaMaxL = 8.0;              // of M^-1 Ks alone (bounds the damping term)
 
     static int idx (int x, int y) { return (y + 1) * P + (x + 1); } // x,y in [-1, N]
 
-    // Graph Laplacian with Dirichlet anchors and Neumann voids:
-    // (L u)_i = deg_i * u_i - sum_{active nbrs j} u_j     (anchors/voids hold u = 0)
-    template <typename T> void applyL (const T* u, T* out) const
+    // out = Ks u over the bounding box (non-active nodes hold u == 0).
+    template <typename T> void applyKs (const T* u, T* out) const
     {
-        // Branch-free: non-active nodes hold u == 0, so summing all 4 neighbours is
-        // exact, and multiplying by `active` zeroes the output off the mesh.
+        const float* r = kR.data();
+        const float* d = kD.data();
         const float* a = active.data();
-        const float* d = degree.data();
-        for (int y = 1; y <= N; ++y)
+        for (int y = by0; y <= by1; ++y)
         {
             const int row = y * P;
-            for (int x = 1; x <= N; ++x)
+            for (int i = row + bx0; i <= row + bx1; ++i)
             {
-                const int i = row + x;
-                out[i] = (T) a[i] * ((T) d[i] * u[i] - (u[i - 1] + u[i + 1] + u[i - P] + u[i + P]));
+                const T ui = u[i];
+                const T f = (T) r[i] * (ui - u[i + 1]) + (T) r[i - 1] * (ui - u[i - 1])
+                          + (T) d[i] * (ui - u[i + P]) + (T) d[i - P] * (ui - u[i - P]);
+                out[i] = (T) a[i] * f;
             }
         }
+        for (const auto& e : bridges)
+        {
+            const T f = (T) e.k * (u[e.a] - u[e.b]);
+            out[e.a] += f;
+            out[e.b] -= f;
+        }
     }
-    // K u = L u + beta * L(L u)
+
+    // out = K u = Ks u + Ks (B Ks u); scratch is clobbered.
     template <typename T> void applyK (const T* u, T* out, T* scratch) const
     {
-        applyL (u, out);
-        if (bending <= 0.0f)
+        applyKs (u, out);
+        if (! hasBending)
             return;
-        applyL (out, scratch);
-        for (int i = 0; i < Len; ++i)
-            out[i] += (T) bending * scratch[i];
+        for (int y = by0; y <= by1; ++y)
+            for (int i = y * P + bx0; i <= y * P + bx1; ++i)
+                scratch[i] = (T) bend[i] * out[i];
+        applyKs (scratch, scratch + Len);   // scratch must hold 2 * Len
+        for (int y = by0; y <= by1; ++y)
+            for (int i = y * P + bx0; i <= y * P + bx1; ++i)
+                out[i] += scratch[Len + i];
     }
 
     // Largest bending coefficient the Stiffness control reaches for this shape.
@@ -87,10 +125,9 @@ struct Geometry
     // Nearest active node (padded index) to normalised coordinates (0..1, 0..1).
     int nearestActive (float nx, float ny) const;
 
-    static Geometry build (ShapePreset shape, float bending);
+    static Geometry build (ShapePreset shape, float bendScale);
 
 private:
-    void finalise();
     void computeEigenBounds();
 };
 

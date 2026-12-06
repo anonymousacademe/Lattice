@@ -1,8 +1,8 @@
 # Lattice
 
-A playable 2D physical-modelling instrument (VST3 / AU / Standalone). A 64 × 64 lattice of point masses joined by springs vibrates out of the plane; you strike it with a mallet, brush it, or drive it with audio, and two virtual mics pick up the sound.
+A playable 2D physical-modelling instrument (VST3 / AU / Standalone). A 64 × 64 lattice of point masses joined by springs vibrates out of the plane; you strike it, roll on it, bow it, drive it, rattle it or feed it audio, and two virtual mics pick up the sound.
 
-Version 1 is a plain physics engine. It is also the training-data generator for the next step: a physics-informed ML surrogate that replaces the expensive mass-spring core.
+The engine is plain physics, no samples. It is also the training-data generator for the next step: a physics-informed ML surrogate that replaces the expensive mass-spring core.
 
 ## Install
 
@@ -24,21 +24,41 @@ Then rescan plug-ins in your DAW (Ableton: Settings → Plug-Ins → Rescan).
 
 ## Playing it
 
-- **Body tiles** pick a preset shape: String, Membrane (round drum), Square, Plate, Bar, Cymbal (held at the centre, free rim).
-- **Click the canvas** to strike at that spot (shift-click = soft). **Drag** the mallet and the L/R mics; their positions change the timbre as much as the material does.
-- **MIDI notes** tune the body to the note and strike it at the mallet position. Velocity sets strike force.
-- **Resonator mode + Input drive** turns Lattice into an effect: incoming audio pushes on the body at the mallet position, and MIDI notes retune it. Route audio into the plugin's input (in Ableton, from the track's audio-from chooser into the instrument's input/sidechain, depending on version).
+Start with the **preset menu** in the top bar (or the `<` `>` arrows). Each preset is a starting point: change the body, the exciter or the modulation and listen to what happens.
 
-| Control | What it does |
+| Preset | What it shows |
 | --- | --- |
-| Stiffness | Bending stiffness. Higher = more inharmonic, metallic partials (strongest on Plate, Bar, Cymbal) |
-| Decay | Ring time (T60 of the low modes) |
-| Brightness | Extra loss on high modes; lower = darker, woodier |
-| Tension mod | Geometric nonlinearity: hard hits bend the pitch upward, like a real drumhead |
-| Hardness | Mallet contact time (soft felt ↔ hard stick), or brush length |
-| Mics read | Velocity (brighter) or displacement (rounder) |
-| Release mute | How fast a note is choked on key release (0 = rings on) |
-| Min oversampling | Internal rate floor; each note also raises its own rate automatically when needed |
+| Init: Drumhead | A plain square drum |
+| Bowed Cymbal | Stick-slip bow on a free-rim cymbal, mics drifting |
+| Kalimba Box | Seven tuned tines on a shared soundboard |
+| Snare Roll | Held-key mallet roll with snare-wire rattle |
+| Buzz Bridge Sitar | Plucked string buzzing against a bridge |
+| Gong Swells | Driven gong chain, swelling level and drifting mics |
+| Harp Board Shimmer | Rolled strikes across strings coupled to a soundboard |
+| Twin Tom Tumble | Two drums a fifth apart, random strike positions |
+| Bowed Bar | A bowed metal bar |
+| Glitch Plate | Random pitch and brightness steps on a rattling plate |
+| Drifting Drone Head | Driven membrane, mics wandering, light vibrato |
+| Plate Reverb (audio in) | Effect mode: your audio drives a plate |
+
+- **Body tiles** pick a scene: String, Membrane, Square, Plate, Bar, Cymbal, and the coupled scenes Twin Drums, Kalimba, Harp Board and Gong Chain. Picking one by hand also moves the exciter and mics to good spots for it.
+- **Exciter tiles**: Mallet (one strike, or a roll), Brush, **Bow** and **Drone** (both sustain while the key is held), and Audio in.
+- **Click the canvas** to strike at that spot (shift-click = soft). **Drag** the exciter and the L/R mics; their positions change the timbre as much as the material does. When an LFO moves them, a small ring shows where they are right now.
+- **MIDI notes** tune the body to the note. Velocity sets strike force or bow pressure.
+- **Resonator mode + Input drive** turns Lattice into an effect: incoming audio pushes on the body at the exciter position, and MIDI notes retune it.
+
+The inspector on the right has four tabs:
+
+| Tab | Controls |
+| --- | --- |
+| Body | Stiffness (bending: metallic, inharmonic), Decay, Brightness, Tension mod (hard hits bend the pitch), Release mute, Transpose, Rattle and Gap (a one-sided stop under the body: snare wires, sitar bridge) |
+| Excite | Type; Hardness (mallet hardness, brush length, bow pressure or drone level); Bow speed (or drone detune + air); Roll rate and Jitter (re-strikes while a key is held); audio input settings |
+| Mod | Two LFOs (sine, triangle, random steps, smooth drift) aimed at mic orbit, exciter position, pitch, tension, brightness, decay, exciter level or rattle |
+| Output | Gain, Reverb mix and size, Mics read (velocity = brighter, displacement = rounder), Polyphony, Bend range, Oversampling |
+
+## CPU
+
+Each scene only computes the part of the grid it occupies, and the engine keeps a fixed budget: if a new note would go over it, the oldest note fades out over 10 ms. Strings and bars are cheap; Cymbal, Kalimba and Harp Board are the heaviest. The Windows build uses clang with AVX2, so it needs a CPU from 2013 or later (Intel Haswell, AMD Ryzen or newer).
 
 ## Engine notes
 
@@ -50,16 +70,7 @@ The engine (`Source/engine/`) is plain C++17 with no JUCE dependency, so it can 
 - **Pitch ceiling.** An explicit scheme on a 64-node grid can only reach a fundamental of about fs·√(λmin/λmax)/π. That is ~370 Hz at 48 kHz for a membrane, and lower for stiff plates. Each voice therefore oversamples itself (1×, 2× or 4×) as its note requires. The status bar shows the highest reachable pitch. This ceiling, and the CPU cost of stiff shapes, is exactly what the ML surrogate is meant to remove.
 - **Real-time safety.** The audio thread does not allocate or lock. Geometry hand-off and GUI snapshots use atomics, and a NaN/overflow guard resets a voice before anything reaches the output.
 
-`tests/engine_tests.cpp` results (single core, 48 kHz):
-
-| Check | Result |
-| --- | --- |
-| String λmin vs analytic 2−2cos(π/(n+1)) | matches to 7 digits |
-| Tuning, 8 cases (string, membranes, plate, bar; up to A5) | within 1.4 cents |
-| Tension mod, hard hit on A2 | +193 cents pitch glide in first 200 ms |
-| Stability, 5 s worst-case settings, all shapes | bounded, no NaN |
-| Level at velocity 1, all shapes | −12 to −13 dBFS |
-| CPU per voice | 14% (string/membranes), 41% (plate/bar at 4×), 80% (cymbal at 4×) |
+`tests/engine_tests.cpp` checks the string eigenvalue against the analytic value, tuning on 8 cases (within 1.4 cents), the tension-mod pitch glide, stability of every scene under worst-case settings, level balance, that held notes always decay, that bow and drone sustain on every scene, the bowed string's pitch, rattle, rolls, and every LFO target and shape.
 
 Run them with:
 
@@ -83,7 +94,7 @@ Artefacts land in `build/Lattice_artefacts/Release/`. On Linux, `-DPS2D_BUILD_DE
 
 1. Python bindings to the engine to generate training data across shapes and parameters.
 2. Learned reduced-order surrogate of the mesh (see the scoping doc), swapped in behind the same exciters and mics.
-3. Custom-drawn meshes, collision and friction links, bow exciter, modulators.
+3. Custom-drawn meshes, more coupling types, MIDI-mappable modulation, user presets.
 
 ## Licence
 

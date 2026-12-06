@@ -29,6 +29,21 @@ namespace ParamID
     inline constexpr const char* bendRange    = "bendRange";
     inline constexpr const char* oversampling = "oversampling";
     inline constexpr const char* transpose    = "transpose";
+    inline constexpr const char* bowSpeed     = "bowSpeed";
+    inline constexpr const char* rollRate     = "rollRate";
+    inline constexpr const char* rollJitter   = "rollJitter";
+    inline constexpr const char* rattle       = "rattle";
+    inline constexpr const char* rattleGap    = "rattleGap";
+    inline constexpr const char* lfo1Rate     = "lfo1Rate";
+    inline constexpr const char* lfo1Depth    = "lfo1Depth";
+    inline constexpr const char* lfo1Shape    = "lfo1Shape";
+    inline constexpr const char* lfo1Target   = "lfo1Target";
+    inline constexpr const char* lfo2Rate     = "lfo2Rate";
+    inline constexpr const char* lfo2Depth    = "lfo2Depth";
+    inline constexpr const char* lfo2Shape    = "lfo2Shape";
+    inline constexpr const char* lfo2Target   = "lfo2Target";
+    inline constexpr const char* reverbMix    = "reverbMix";
+    inline constexpr const char* reverbSize   = "reverbSize";
 }
 
 class LatticeProcessor : public juce::AudioProcessor,
@@ -52,10 +67,10 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 10.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -68,6 +83,9 @@ public:
     std::shared_ptr<const ps2d::Geometry> getDisplayGeometry() const { return displayGeometry; }
     double getCpuLoad() const { return loadMeasurer.getLoadAsProportion(); }
     void strikeAt (float nx, float ny, float velocity) { engine.pushUiStrike ({ nx, ny, velocity }); }
+    // Move the mallet and mics to where they sound best on this shape.
+    void applySceneLayout (int shapeIndex);
+    void setParam (const char* id, float plainValue);
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -85,6 +103,8 @@ private:
     int pendingShape = -1;
 
     std::vector<ps2d::NoteEvent> events;
+    juce::Reverb reverb;
+    int currentProgram = 0;
     juce::AudioProcessLoadMeasurer loadMeasurer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LatticeProcessor)

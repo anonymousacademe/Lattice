@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Presets.h"
 
 using namespace ps2d;
 
@@ -45,7 +46,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout LatticeProcessor::createLayo
     p.push_back (pct (ParamID::tension, "Tension mod", 0.3f));
     p.push_back (pct (ParamID::releaseMute, "Release mute", 0.0f));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::exciter, 1 }, "Exciter",
-                                                         StringArray { "Mallet", "Brush", "Audio only" }, 0));
+                                                         StringArray { "Mallet", "Brush", "Bow", "Drone", "Audio only" }, 0));
     p.push_back (pct (ParamID::hardness, "Hardness", 0.6f));
     p.push_back (pct (ParamID::exciterX, "Exciter X", 0.31f));
     p.push_back (pct (ParamID::exciterY, "Exciter Y", 0.37f));
@@ -58,7 +59,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout LatticeProcessor::createLayo
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::gain, 1 }, "Gain",
                                                         NormalisableRange<float> (-36.0f, 12.0f), 0.0f,
                                                         withUnit ("dB", 1)));
-    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ParamID::polyphony, 1 }, "Polyphony", 1, Engine::MaxVoices, 2));
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ParamID::polyphony, 1 }, "Polyphony", 1, Engine::MaxVoices, 4));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::playMode, 1 }, "Mode",
                                                          StringArray { "Instrument", "Resonator" }, 0));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::inputGain, 1 }, "Input drive",
@@ -76,6 +77,32 @@ juce::AudioProcessorValueTreeState::ParameterLayout LatticeProcessor::createLayo
     p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ParamID::transpose, 1 }, "Transpose", -36, 24, 0,
                                                       AudioParameterIntAttributes().withStringFromValueFunction (
                                                           [] (int v, int) { return (v > 0 ? "+" : "") + String (v) + " st"; })));
+    p.push_back (pct (ParamID::bowSpeed, "Bow speed", 0.5f));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::rollRate, 1 }, "Roll rate",
+                                                        NormalisableRange<float> (0.0f, 30.0f, 0.0f, 0.5f), 0.0f,
+                                                        AudioParameterFloatAttributes().withLabel ("Hz").withStringFromValueFunction (
+                                                            [] (float v, int) { return v < 0.05f ? String ("Off") : String (v, 1) + " Hz"; })));
+    p.push_back (pct (ParamID::rollJitter, "Roll jitter", 0.3f));
+    p.push_back (pct (ParamID::rattle, "Rattle", 0.0f));
+    p.push_back (pct (ParamID::rattleGap, "Rattle gap", 0.5f));
+
+    StringArray lfoShapes, lfoTargets;
+    for (int i = 0; i < (int) LfoShape::NumShapes; ++i)   lfoShapes.add (lfoShapeName ((LfoShape) i));
+    for (int i = 0; i < (int) LfoTarget::NumTargets; ++i) lfoTargets.add (lfoTargetName ((LfoTarget) i));
+    const char* lfoIds[2][4] = { { ParamID::lfo1Rate, ParamID::lfo1Depth, ParamID::lfo1Shape, ParamID::lfo1Target },
+                                 { ParamID::lfo2Rate, ParamID::lfo2Depth, ParamID::lfo2Shape, ParamID::lfo2Target } };
+    for (int k = 0; k < 2; ++k)
+    {
+        const String n = "LFO " + String (k + 1) + " ";
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { lfoIds[k][0], 1 }, n + "rate",
+                                                            NormalisableRange<float> (0.02f, 20.0f, 0.0f, 0.3f), k == 0 ? 0.5f : 2.0f,
+                                                            withUnit ("Hz", 2)));
+        p.push_back (pct (lfoIds[k][1], (n + "depth").toRawUTF8(), 0.5f));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { lfoIds[k][2], 1 }, n + "shape", lfoShapes, 0));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { lfoIds[k][3], 1 }, n + "target", lfoTargets, 0));
+    }
+    p.push_back (pct (ParamID::reverbMix, "Reverb mix", 0.0f));
+    p.push_back (pct (ParamID::reverbSize, "Reverb size", 0.6f));
     return { p.begin(), p.end() };
 }
 
@@ -109,6 +136,8 @@ void LatticeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, samplesPerBlock);
     loadMeasurer.reset (sampleRate, samplesPerBlock);
+    reverb.setSampleRate (sampleRate);
+    reverb.reset();
     keyboardState.reset();
 }
 
@@ -138,6 +167,20 @@ EngineParams LatticeProcessor::readParams() const
     e.bendRangeSemis = f (ParamID::bendRange);
     e.oversampling  = 1 << (int) f (ParamID::oversampling);
     e.transpose     = (int) f (ParamID::transpose);
+    e.bowSpeed      = f (ParamID::bowSpeed);
+    e.rollRate      = f (ParamID::rollRate) < 0.05f ? 0.0f : f (ParamID::rollRate);
+    e.rollJitter    = f (ParamID::rollJitter);
+    e.rattle        = f (ParamID::rattle);
+    e.rattleGap     = f (ParamID::rattleGap);
+    const char* lfoIds[2][4] = { { ParamID::lfo1Rate, ParamID::lfo1Depth, ParamID::lfo1Shape, ParamID::lfo1Target },
+                                 { ParamID::lfo2Rate, ParamID::lfo2Depth, ParamID::lfo2Shape, ParamID::lfo2Target } };
+    for (size_t k = 0; k < 2; ++k)
+    {
+        e.lfo[k].rateHz = f (lfoIds[k][0]);
+        e.lfo[k].depth  = f (lfoIds[k][1]);
+        e.lfo[k].shape  = (LfoShape) (int) f (lfoIds[k][2]);
+        e.lfo[k].target = (LfoTarget) (int) f (lfoIds[k][3]);
+    }
     return e;
 }
 
@@ -213,6 +256,67 @@ void LatticeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
     for (int c = getMainBusNumOutputChannels(); c < buffer.getNumChannels(); ++c)
         buffer.clear (c, 0, numSamples);
+
+    // Reverb (a room around the instrument)
+    const float mix = apvts.getRawParameterValue (ParamID::reverbMix)->load();
+    if (mix > 0.001f)
+    {
+        juce::Reverb::Parameters rp;
+        rp.roomSize = 0.3f + 0.68f * apvts.getRawParameterValue (ParamID::reverbSize)->load();
+        rp.damping = 0.45f;
+        rp.width = 1.0f;
+        // juce::Reverb scales wet by 3 and dry by 2 internally.
+        rp.wetLevel = 0.22f * mix;
+        rp.dryLevel = 0.5f * (1.0f - 0.45f * mix);
+        reverb.setParameters (rp);
+        if (getMainBusNumOutputChannels() >= 2)
+            reverb.processStereo (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+        else
+            reverb.processMono (buffer.getWritePointer (0), numSamples);
+    }
+}
+
+//==============================================================================
+int LatticeProcessor::getNumPrograms() { return presets::numFactory; }
+
+const juce::String LatticeProcessor::getProgramName (int index)
+{
+    return juce::isPositiveAndBelow (index, presets::numFactory) ? juce::String (presets::factory[index].name) : juce::String();
+}
+
+void LatticeProcessor::setParam (const char* id, float plainValue)
+{
+    if (auto* prm = apvts.getParameter (id))
+        prm->setValueNotifyingHost (prm->convertTo0to1 (plainValue));
+}
+
+void LatticeProcessor::applySceneLayout (int shapeIndex)
+{
+    const auto l = sceneLayout ((ShapePreset) juce::jlimit (0, (int) ShapePreset::NumPresets - 1, shapeIndex));
+    setParam (ParamID::exciterX, l.exX);  setParam (ParamID::exciterY, l.exY);
+    setParam (ParamID::micLX, l.micLX);   setParam (ParamID::micLY, l.micLY);
+    setParam (ParamID::micRX, l.micRX);   setParam (ParamID::micRY, l.micRY);
+}
+
+void LatticeProcessor::setCurrentProgram (int index)
+{
+    if (! juce::isPositiveAndBelow (index, presets::numFactory))
+        return;
+    currentProgram = index;
+    const auto& pr = presets::factory[index];
+    // Keep the performance settings (polyphony, bend, transpose, oversampling) the player chose.
+    static const juce::StringArray keep { ParamID::polyphony, ParamID::bendRange, ParamID::transpose, ParamID::oversampling };
+    for (auto* prm : getParameters())
+        if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+            if (! keep.contains (r->getParameterID()))
+                r->setValueNotifyingHost (r->getDefaultValue());
+    int shape = (int) ShapePreset::SquareMembrane;
+    for (const auto& kv : pr.values)
+        if (juce::String (kv.first) == ParamID::shape)
+            shape = (int) kv.second;
+    applySceneLayout (shape);
+    for (const auto& kv : pr.values)
+        setParam (kv.first, kv.second);
 }
 
 //==============================================================================
@@ -253,7 +357,9 @@ void LatticeProcessor::timerCallback()
 //==============================================================================
 void LatticeProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+    state.setProperty ("program", currentProgram, nullptr);
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
@@ -261,7 +367,11 @@ void LatticeProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        {
+            auto state = juce::ValueTree::fromXml (*xml);
+            currentProgram = juce::jlimit (0, presets::numFactory - 1, (int) state.getProperty ("program", 0));
+            apvts.replaceState (state);
+        }
 }
 
 juce::AudioProcessorEditor* LatticeProcessor::createEditor()

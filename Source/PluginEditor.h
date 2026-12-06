@@ -15,6 +15,9 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // For the snapshot tool.
+    void showTab (int index);
+
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -26,23 +29,29 @@ private:
         std::unique_ptr<juce::ComboBox> combo;
         std::unique_ptr<SliderAttachment> sAtt;
         std::unique_ptr<ComboAttachment> cAtt;
+        bool header = false;
     };
-    struct Section { juce::String title; std::vector<std::unique_ptr<Row>> rows; };
+    struct Tab { juce::String title; std::vector<std::unique_ptr<Row>> rows; };
 
-    void addSlider (Section&, const char* paramId, const juce::String& label);
-    void addCombo (Section&, const char* paramId, const juce::String& label);
+    void addSlider (Tab&, const char* paramId, const juce::String& label);
+    void addCombo (Tab&, const char* paramId, const juce::String& label);
+    void addHeader (Tab&, const juce::String& text);
     void setChoice (const char* paramId, int index);
+    void pickShape (int index);
+    void pickPreset (int index);
     void timerCallback() override;
 
     LatticeProcessor& proc;
     juce::LookAndFeel_V4 lnf;
 
     MeshCanvas canvas;
-    juce::ComboBox shapeBox;
-    std::unique_ptr<ComboAttachment> shapeAtt;
+    juce::ComboBox presetBox, shapeBox;
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" };
     juce::Label status;
 
-    std::vector<Section> sections;
+    std::vector<Tab> tabs;
+    juce::OwnedArray<juce::TextButton> tabButtons;
+    int currentTab = 0;
 
     juce::OwnedArray<juce::TextButton> shapeTiles, exciterTiles;
 

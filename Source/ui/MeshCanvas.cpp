@@ -51,7 +51,11 @@ juce::Point<float> MeshCanvas::handlePos (Handle h) const
         case Handle::MicR:    xs = ParamID::micRX;    ys = ParamID::micRY;    break;
         default: return {};
     }
-    float nx = param (xs), ny = param (ys);
+    return snapped (param (xs), param (ys));
+}
+
+juce::Point<float> MeshCanvas::snapped (float nx, float ny) const
+{
     if (geometry != nullptr)
     {
         const int i = geometry->nearestActive (nx, ny);
@@ -186,16 +190,67 @@ void MeshCanvas::paint (juce::Graphics& g)
         g.drawEllipse (r.pos.x - rad, r.pos.y - rad, 2.0f * rad, 2.0f * rad, 1.5f);
     }
 
-    // Mallet
+    // Modulated positions: when an LFO moves the mallet or mics, show where they are now.
+    const auto live = proc.getEngine().getLivePositions();
+    auto ghost = [&] (juce::Point<float> home, float nx, float ny)
+    {
+        const auto at = snapped (nx, ny);
+        if (at.getDistanceFrom (home) < 2.0f) return;
+        g.setColour (Theme::accent.withAlpha (0.35f));
+        g.drawLine ({ home, at }, 1.0f);
+        g.setColour (Theme::accent.withAlpha (0.8f));
+        g.drawEllipse (at.x - 5.0f, at.y - 5.0f, 10.0f, 10.0f, 1.5f);
+    };
+    ghost (handlePos (Handle::Exciter), live.exX, live.exY);
+    ghost (handlePos (Handle::MicL), live.lX, live.lY);
+    ghost (handlePos (Handle::MicR), live.rX, live.rY);
+
+    // Exciter, drawn as the tool it is
     {
         const auto p = handlePos (Handle::Exciter);
         const bool hi = hover == Handle::Exciter || dragging == Handle::Exciter;
-        g.setColour (Theme::malletStick);
-        g.drawLine (p.x - 34.0f, p.y + 2.0f, p.x - 7.0f, p.y, 3.0f);
-        g.setColour (hi ? Theme::accent : Theme::malletHead);
-        g.fillEllipse (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.4f));
-        g.drawEllipse (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f, 1.0f);
+        const int type = (int) param (ParamID::exciter);
+        const auto head = hi ? Theme::accent : Theme::malletHead;
+        switch (type)
+        {
+            case 1: // brush
+                g.setColour (Theme::malletStick);
+                g.drawLine (p.x - 36.0f, p.y + 3.0f, p.x - 10.0f, p.y, 3.0f);
+                g.setColour (head);
+                for (int k = -3; k <= 3; ++k)
+                    g.drawLine (p.x - 10.0f, p.y, p.x + 9.0f, p.y + (float) k * 3.0f, 1.2f);
+                break;
+            case 2: // bow
+                g.setColour (Theme::malletStick);
+                g.fillRoundedRectangle (p.x - 40.0f, p.y - 9.0f, 80.0f, 4.0f, 2.0f);
+                g.setColour (head);
+                g.fillRect (p.x - 36.0f, p.y - 5.0f, 72.0f, 2.0f);
+                g.fillEllipse (p.x - 4.0f, p.y - 4.0f, 8.0f, 8.0f);
+                break;
+            case 3: // drone (a driver coil)
+                g.setColour (head);
+                g.fillEllipse (p.x - 6.0f, p.y - 6.0f, 12.0f, 12.0f);
+                for (int k = 1; k <= 2; ++k)
+                {
+                    const float r = 6.0f + 5.0f * (float) k;
+                    g.drawEllipse (p.x - r, p.y - r, 2.0f * r, 2.0f * r, 1.0f);
+                }
+                break;
+            case 4: // audio input
+                g.setColour (head);
+                g.drawEllipse (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f, 2.0f);
+                g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+                g.drawText ("IN", juce::Rectangle<float> (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f), juce::Justification::centred);
+                break;
+            default: // mallet
+                g.setColour (Theme::malletStick);
+                g.drawLine (p.x - 34.0f, p.y + 2.0f, p.x - 7.0f, p.y, 3.0f);
+                g.setColour (head);
+                g.fillEllipse (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.4f));
+                g.drawEllipse (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f, 1.0f);
+                break;
+        }
     }
     // Mics
     for (auto h : { Handle::MicL, Handle::MicR })
@@ -212,6 +267,6 @@ void MeshCanvas::paint (juce::Graphics& g)
 
     g.setColour (Theme::textDim);
     g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Click the body to strike (shift = soft). Drag the mallet and mics.",
+    g.drawText ("Click the body to strike (shift = soft). Drag the exciter and mics. Hold a key for bow, drone and rolls.",
                 getLocalBounds().removeFromBottom (22).reduced (10, 0), juce::Justification::centredLeft);
 }

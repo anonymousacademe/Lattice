@@ -28,6 +28,7 @@ private:
     juce::Point<float> toScreen (float nx, float ny) const;
     juce::Point<float> toNorm (juce::Point<float> screen) const;
     juce::Point<float> handlePos (Handle h) const;
+    juce::Point<float> snapped (float nx, float ny) const;   // nearest active node, on screen
     Handle hitHandle (juce::Point<float> pos) const;
     void setHandle (Handle h, juce::Point<float> norm);
     float param (const char* id) const;

@@ -51,6 +51,8 @@ static double peakHz (const std::vector<float>& x, size_t start, size_t len, dou
     return bestHz;
 }
 
+static float defaultBend (ShapePreset s) { return 0.09f * Geometry::maxBending (s); }
+
 static std::unique_ptr<Engine> makeEngine (ShapePreset shape, float beta)
 {
     auto e = std::make_unique<Engine>();
@@ -68,7 +70,7 @@ int main()
     for (int s = 0; s < (int) ShapePreset::NumPresets; ++s)
     {
         const auto shape = (ShapePreset) s;
-        const float beta = (shape == ShapePreset::Plate || shape == ShapePreset::Bar || shape == ShapePreset::Cymbal) ? 2.0f : 0.0f;
+        const float beta = defaultBend (shape);
         const auto t0 = std::chrono::steady_clock::now();
         const Geometry g = Geometry::build (shape, beta);
         const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
@@ -155,8 +157,10 @@ int main()
     for (int s = 0; s < (int) ShapePreset::NumPresets; ++s)
     {
         const auto shape = (ShapePreset) s;
-        auto e = makeEngine (shape, (shape == ShapePreset::Plate || shape == ShapePreset::Bar || shape == ShapePreset::Cymbal) ? 2.0f : 0.0f);
+        auto e = makeEngine (shape, defaultBend (shape));
         EngineParams p;
+        const SceneLayout lay = sceneLayout (shape);
+        p.exciterX = lay.exX; p.exciterY = lay.exY; p.micLX = lay.micLX; p.micLY = lay.micLY; p.micRX = lay.micRX; p.micRY = lay.micRY;
         const auto y = render (*e, p, 48, 1.0f, 1.0);
         float peak = 0.0f;
         for (float v : y) peak = std::max (peak, std::abs (v));
@@ -184,11 +188,109 @@ int main()
         CHECK (finite && peak > 0.03f && peak < 0.7f, "resonator mode did not respond to input");
     }
 
+    std::printf ("\nHeld mallet notes decay on every scene with full tension mod (no self-oscillation)\n");
+    for (int s = 0; s < (int) ShapePreset::NumPresets; ++s)
+    {
+        const auto shape = (ShapePreset) s;
+        auto e = makeEngine (shape, defaultBend (shape));
+        EngineParams p;
+        const SceneLayout lay = sceneLayout (shape);
+        p.exciterX = lay.exX; p.exciterY = lay.exY; p.micLX = lay.micLX; p.micLY = lay.micLY; p.micRX = lay.micRX; p.micRY = lay.micRY;
+        p.tensionMod = 1.0f; p.hardness = 1.0f; p.brightness = 1.0f; p.decaySec = 2.0f;
+        const auto y = render (*e, p, 48, 1.0f, 2.0);
+        auto rms = [&y] (size_t a, size_t b) { double acc = 0; for (size_t i = a; i < b; ++i) acc += (double) y[i] * y[i]; return std::sqrt (acc / (double) (b - a)); };
+        const double early = rms (4800, 19200), late = rms (81600, 96000);
+        std::printf ("  %-11s 0.1-0.4 s %6.1f dB   1.7-2.0 s %6.1f dB\n", shapeName (shape),
+                     20.0 * std::log10 (early + 1e-12), 20.0 * std::log10 (late + 1e-12));
+        CHECK (late < early * 0.5 && late > 0.0, "%s does not decay cleanly", shapeName (shape));
+    }
+
+    std::printf ("\nSustained exciters: bow and drone hold a note on every scene (dB RMS, 0.5-1.5 s)\n");
+    for (int s = 0; s < (int) ShapePreset::NumPresets; ++s)
+    {
+        const auto shape = (ShapePreset) s;
+        for (ExciterType ex : { ExciterType::Bow, ExciterType::Drone })
+        {
+            auto e = makeEngine (shape, defaultBend (shape));
+            EngineParams p;
+            const SceneLayout lay = sceneLayout (shape);
+            p.exciterX = lay.exX; p.exciterY = lay.exY; p.micLX = lay.micLX; p.micLY = lay.micLY; p.micRX = lay.micRX; p.micRY = lay.micRY;
+            p.exciter = ex; p.hardness = 0.8f; p.bowSpeed = 0.7f;
+            const auto y = render (*e, p, 45, 0.8f, 1.5);
+            double acc = 0.0; bool finite = true;
+            for (size_t i = 24000; i < y.size(); ++i) { acc += (double) y[i] * y[i]; finite &= std::isfinite (y[i]); }
+            const double db = 10.0 * std::log10 (acc / (double) (y.size() - 24000) + 1e-20);
+            std::printf ("  %-11s %-5s %6.1f dB\n", shapeName (shape), ex == ExciterType::Bow ? "bow" : "drone", db);
+            CHECK (finite && db > -30.0 && db < 0.0, "%s %s did not sustain", shapeName (shape), ex == ExciterType::Bow ? "bow" : "drone");
+        }
+    }
+
+    std::printf ("\nBowed string speaks at its pitch (A2)\n");
+    {
+        auto e = makeEngine (ShapePreset::String, 0.0f);
+        EngineParams p;
+        const SceneLayout lay = sceneLayout (ShapePreset::String);
+        p.exciterX = lay.exX; p.exciterY = lay.exY; p.micLX = lay.micLX; p.micLY = lay.micLY; p.micRX = lay.micRX; p.micRY = lay.micRY;
+        p.exciter = ExciterType::Bow;
+        const auto y = render (*e, p, 45, 0.8f, 1.2);
+        const double f = peakHz (y, 24000, 24000, 80.0, 160.0);
+        const double cents = 1200.0 * std::log2 (f / 110.0);
+        std::printf ("  %.1f Hz (%+.0f cents)\n", f, cents);
+        CHECK (std::abs (cents) < 50.0, "bowed string off pitch by %.0f cents", cents);
+    }
+
+    std::printf ("\nRattle changes the sound, and a small gap changes it more\n");
+    {
+        double diff[2] = { 0, 0 };
+        EngineParams p;
+        auto e0 = makeEngine (ShapePreset::Membrane, 0.0f);
+        const auto y0 = render (*e0, p, 45, 1.0f, 0.5);
+        int k = 0;
+        for (float gap : { 0.2f, 0.8f })
+        {
+            auto e1 = makeEngine (ShapePreset::Membrane, 0.0f);
+            p.rattle = 1.0f; p.rattleGap = gap;
+            const auto y1 = render (*e1, p, 45, 1.0f, 0.5);
+            for (size_t i = 0; i < y0.size(); ++i) diff[k] += std::abs ((double) y1[i] - y0[i]);
+            std::printf ("  gap %.1f: mean |difference| %.4f\n", gap, diff[k] / (double) y0.size());
+            ++k;
+        }
+        CHECK (diff[1] > 0.0 && diff[0] > diff[1], "rattle gap has no effect");
+    }
+
+    std::printf ("\nMallet roll re-strikes while the key is held\n");
+    {
+        auto e = makeEngine (ShapePreset::Membrane, 0.0f);
+        EngineParams p;
+        p.decaySec = 0.3f; p.rollRate = 10.0f;
+        const auto y = render (*e, p, 45, 0.8f, 2.0);
+        float lateRms = 0.0f;
+        for (size_t i = 72000; i < 96000; ++i) lateRms += y[i] * y[i];
+        lateRms = std::sqrt (lateRms / 24000.0f);
+        std::printf ("  level 1.5-2 s into a held roll: %.1f dB\n", 20.0 * std::log10 (lateRms + 1e-9f));
+        CHECK (lateRms > 0.01f, "roll did not keep striking");
+    }
+
+    std::printf ("\nLFOs: every target stays finite and bounded\n");
+    for (int t = 1; t < (int) LfoTarget::NumTargets; ++t)
+        for (int sh = 0; sh < (int) LfoShape::NumShapes; ++sh)
+        {
+            auto e = makeEngine (ShapePreset::SquareMembrane, 0.0f);
+            EngineParams p;
+            p.lfo[0].target = (LfoTarget) t; p.lfo[0].shape = (LfoShape) sh; p.lfo[0].depth = 1.0f; p.lfo[0].rateHz = 7.0f;
+            p.rollRate = 6.0f;
+            const auto y = render (*e, p, 57, 1.0f, 1.0);
+            float peak = 0.0f; bool finite = true;
+            for (float v : y) { finite &= std::isfinite (v); peak = std::max (peak, std::abs (v)); }
+            CHECK (finite && peak <= 1.0f && peak > 0.01f, "LFO %s/%s misbehaves (peak %.3f)", lfoTargetName ((LfoTarget) t), lfoShapeName ((LfoShape) sh), peak);
+        }
+    std::printf ("  checked %d target x shape combinations\n", ((int) LfoTarget::NumTargets - 1) * (int) LfoShape::NumShapes);
+
     std::printf ("\nCost per voice (real-time factor = CPU time / audio time, single core)\n");
     for (int s = 0; s < (int) ShapePreset::NumPresets; ++s)
     {
         const auto shape = (ShapePreset) s;
-        auto e = makeEngine (shape, (shape == ShapePreset::Plate || shape == ShapePreset::Bar || shape == ShapePreset::Cymbal) ? 2.0f : 0.0f);
+        auto e = makeEngine (shape, defaultBend (shape));
         EngineParams p;
         p.decaySec = 30.0f; p.polyphony = 1;
         const auto t0 = std::chrono::steady_clock::now();
