@@ -24,7 +24,7 @@ Then rescan plug-ins in your DAW (Ableton: Settings → Plug-Ins → Rescan).
 
 ## Playing it
 
-Start with the **preset menu** in the top bar (or the `<` `>` arrows). Each preset is a starting point: change the body, the exciter or the modulation and listen to what happens.
+Start with the **preset pager** in the top bar (click the name for the list, or use the arrows). Each preset is a starting point: change the body, the exciter or the modulation and listen to what happens.
 
 | Preset | What it shows |
 | --- | --- |
@@ -41,20 +41,20 @@ Start with the **preset menu** in the top bar (or the `<` `>` arrows). Each pres
 | Drifting Drone Head | Driven membrane, mics wandering, light vibrato |
 | Plate Reverb (audio in) | Effect mode: your audio drives a plate |
 
-- **Body tiles** pick a scene: String, Membrane, Square, Plate, Bar, Cymbal, and the coupled scenes Twin Drums, Kalimba, Harp Board and Gong Chain. Picking one by hand also moves the exciter and mics to good spots for it.
-- **Exciter tiles**: Mallet (one strike, or a roll), Brush, **Bow** and **Drone** (both sustain while the key is held), and Audio in.
+- **Body tiles** (two rows above the instrument) pick a scene: String, Membrane, Square, Plate, Bar, Cymbal, and the coupled scenes Twin Drums, Kalimba, Harp Board and Gong Chain. Picking one by hand also moves the exciter and mics to good spots for it.
+- **Exciter pills** (top of the left panel): Mallet (one strike, or a roll), Brush, **Bow** and **Drone** (both sustain while the key is held), and Audio in.
 - **Click the canvas** to strike at that spot (shift-click = soft). **Drag** the exciter and the L/R mics; their positions change the timbre as much as the material does. When an LFO moves them, a small ring shows where they are right now.
 - **MIDI notes** tune the body to the note. Velocity sets strike force or bow pressure.
 - **Resonator mode + Input drive** turns Lattice into an effect: incoming audio pushes on the body at the exciter position, and MIDI notes retune it.
 
-The inspector on the right has four tabs:
+Every control is on screen as a knob (double-click resets it); the layout follows the FigCraft design in [`design/`](design/):
 
-| Tab | Controls |
+| Where | Controls |
 | --- | --- |
-| Body | Stiffness (bending: metallic, inharmonic), Decay, Brightness, Tension mod (hard hits bend the pitch), Release mute, Transpose, Rattle and Gap (a one-sided stop under the body: snare wires, sitar bridge) |
-| Excite | Type; Hardness (mallet hardness, brush length, bow pressure or drone level); Bow speed (or drone detune + air); Roll rate and Jitter (re-strikes while a key is held); audio input settings |
-| Mod | Two LFOs (sine, triangle, random steps, smooth drift) aimed at mic orbit, exciter position, pitch, tension, brightness, decay, exciter level or rattle |
-| Output | Gain, Reverb mix and size, Mics read (velocity = brighter, displacement = rounder), Polyphony, Bend range, Oversampling |
+| Left panel, Exciter | Type pills; Hardness (mallet hardness, brush length, bow pressure or drone level); Bow speed (or drone detune + air); Roll rate and Jitter (re-strikes while a key is held); Input drive, Resonator note and Mode (audio input) |
+| Left panel, Body | Stiffness (bending: metallic, inharmonic), Decay, Brightness, Tension mod (hard hits bend the pitch), Release mute, Transpose; Rattle and Gap (a one-sided stop under the body: snare wires, sitar bridge) |
+| Right panel, Modulation | LFO 1 / LFO 2 tabs: Target, Shape, Rate, Depth (sine, triangle, random steps, smooth drift aimed at mic orbit, exciter position, pitch, tension, brightness, decay, exciter level or rattle) |
+| Right panel, Output | Gain, Reverb mix and size, Mics read (velocity = brighter, displacement = rounder), Oversampling, Polyphony, Bend range |
 
 ## CPU
 
