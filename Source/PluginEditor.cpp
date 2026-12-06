@@ -314,6 +314,7 @@ void LatticeEditor::resized()
     secExciter->setBounds (left.removeFromTop (sectionH)); left.removeFromTop (gap);
     layoutPills (left.removeFromTop (pillH), exciterTiles, 2); left.removeFromTop (gap);
     layoutKnobs (left, exciterKnobs, cellH);
+    left.removeFromTop (4);
     modeCombo->setBounds (left.removeFromTop (comboH).removeFromLeft (132)); left.removeFromTop (gap);
     secBody->setBounds (left.removeFromTop (sectionH)); left.removeFromTop (gap);
     layoutKnobs (left, bodyKnobs, cellH); left.removeFromTop (gap);

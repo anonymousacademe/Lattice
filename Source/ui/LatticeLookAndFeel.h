@@ -62,11 +62,11 @@ public:
         g.setColour (slider.isMouseOverOrDragging() ? Theme::textDim : Theme::panelEdge);
         g.drawEllipse (c.x - capR, c.y - capR, 2.0f * capR, 2.0f * capR, 1.0f);
 
-        const float tickR = 22.0f * s, half = 0.055f;
-        Path tick;
-        tick.addCentredArc (c.x, c.y, tickR, tickR, 0.0f, angle - half, angle + half, true);
+        // Pointer: a thin warm line from near the centre out to the ring, like the design's arc wedge.
+        const float a0 = 6.0f * s, a1 = 22.5f * s;
+        const float sx = std::sin (angle), cy = -std::cos (angle);
         g.setColour (Theme::warm);
-        g.strokePath (tick, PathStrokeType (w, PathStrokeType::curved, PathStrokeType::butt));
+        g.drawLine (c.x + sx * a0, c.y + cy * a0, c.x + sx * a1, c.y + cy * a1, jmax (1.5f, 2.0f * s));
     }
 
     // ---- Pills and tiles. A button with the "pill" property is fully rounded; others are tiles.

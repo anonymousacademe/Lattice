@@ -75,12 +75,13 @@ public:
 
     void resized() override
     {
+        // Dial on top (capped at the design's 52 px), name and value stacked directly under it.
         auto r = getLocalBounds();
-        valueLabel.setBounds (r.removeFromBottom (13));
-        nameLabel.setBounds (r.removeFromBottom (13));
-        r.removeFromBottom (2);
-        const int d = juce::jmin (r.getWidth(), r.getHeight());
-        slider.setBounds (r.withSizeKeepingCentre (d, d));
+        const int d = juce::jmax (24, juce::jmin ({ r.getWidth(), 52, r.getHeight() - 30 }));
+        slider.setBounds (r.removeFromTop (d).withSizeKeepingCentre (d, d));
+        r.removeFromTop (3);
+        nameLabel.setBounds (r.removeFromTop (13));
+        valueLabel.setBounds (r.removeFromTop (13));
     }
 
 private:
